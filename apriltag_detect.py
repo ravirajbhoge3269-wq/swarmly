@@ -15,7 +15,7 @@ import cv2
 from pupil_apriltags import Detector
 
 DEVICE = "/dev/video0"     # Logitech C270
-WIDTH, HEIGHT, FPS = 1920, 1080, 30   # forced: frames are resized to this if the camera gives less
+WIDTH, HEIGHT, FPS = 640, 480, 30   # native C270 resolution for 30 FPS
 EXPOSURE = 100             # units of 0.1 ms -> 100 = 10 ms. Lower = less blur, darker
 GAIN = 200                 # 0-255, brightens image to compensate for short exposure
 SHOW = "--headless" not in sys.argv
@@ -85,8 +85,6 @@ def main():
             if frame is None:
                 time.sleep(0.002)
                 continue
-            if frame.shape[1] != WIDTH or frame.shape[0] != HEIGHT:
-                frame = cv2.resize(frame, (WIDTH, HEIGHT), interpolation=cv2.INTER_LINEAR)
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             tags = detector.detect(gray)

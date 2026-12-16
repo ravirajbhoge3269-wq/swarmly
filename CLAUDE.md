@@ -25,17 +25,17 @@ Building an AprilTag-based autonomous navigation robot on **Raspberry Pi 5** (De
 - `checkerboard_A4.png` — PNG version
 - `apriltags_A4.pdf` — tag36h11 IDs 0–3, 150 mm black squares
 
-## Current Status (2026-12-14)
-- ✅ AprilTag detection working at 30 FPS
-- ✅ Pan/tilt hardware connected (PCA9685 on I2C)
-- ✅ Manual servo control works (`pan_tilt_control.py`)
-- 🔄 **Next: integrate detection → servo tracking loop** (close the loop: pixel error → servo correction)
-- 🔄 **Then: camera calibration** (user has printed checkerboard/AprilTag sheets, needs measured square size)
+## Current Status (2026-12-16)
+- ✅ AprilTag detection working at 30 FPS (640×480 native C270)
+- ✅ **Camera calibration completed** (`calibration/camera_calibration.npz`) — intrinsic matrix + distortion
+- ✅ **Pose estimation verified** (`calibration/pose_estimation_test.py`) — metric 6-DOF pose (m, °)
+- ❌ **PCA9685 not connected** (I2C bus 1 empty; tracking loop pending hardware)
+- 🔄 **Next: connect PCA9685, wire pan/tilt servos, run PID tracking loop**
 
 ## Key Parameters (from `apriltag_detect.py`)
 ```python
 DEVICE = "/dev/video0"
-WIDTH, HEIGHT, FPS = 1920, 1080, 30
+WIDTH, HEIGHT, FPS = 640, 480, 30   # C270 native resolution
 EXPOSURE = 100   # 0.1 ms units → 10 ms
 GAIN = 200       # 0-255
 ```
@@ -64,10 +64,10 @@ python3 servo_test.py
 ```
 
 ## Next Tasks (Priority Order)
-1. **Write tracking loop** — consume `err_x, err_y` from detection, drive servos with PID/smoothing
-2. **Camera calibration** — capture checkerboard images, compute intrinsics, then pose estimation from AprilTags
+1. **Connect PCA9685** — wire I2C (SDA=GPIO2, SCL=GPIO3), power, verify `i2cdetect -y 1` shows 0x40
+2. **Write/run tracking loop** — consume `err_x, err_y` from detection, drive pan/tilt servos with PID
 3. **Mount camera on pan-tilt rig** — mechanical integration
-4. **Autonomous navigation** — move robot base toward tag using pose estimates
+4. **Autonomous navigation** — move robot base toward tag using pose estimates (calibration + tag size = metric pose)
 
 ## Notes
 - Uses `v4l2-ctl` for camera controls (exposure, gain, manual mode)
