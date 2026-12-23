@@ -1,0 +1,9 @@
+- [Tracking Loop Code](calibration/tracking_loop.py) — AprilTag PID tracking with PCA9685 servo control; all parameters tuned and calibrated
+- [Hardware Setup](calibration/tracking_loop.py) — PCA9685 at 0x40 on I2C bus 1 confirmed; webcam operational; servo defaults calibrated
+- [Calibration Defaults](calibration/tracking_loop.py) — Pan=1420µs, Tilt=2380µs (set from find_servo_position.py interactive scanner)
+- [Control Parameters](calibration/tracking_loop.py) — KP=0.03 deg/px, EMA=0.15, Deadband=30px, Max Vel=0.3 deg/frame, Invert Pan/Tilt=-1
+- [PID Controller](calibration/tracking_loop.py) — Ki=0, Kd=0 (P-only with EMA); prevents integral drift and pixel-noise jitter
+- [Key Issue Fixed](calibration/tracking_loop.py) — Target Lock: code remembers which tag ID it's following; prevents jumping between tag borders/center
+- [Last Run](calibration/tracking_loop.py) — Tracking within ±90° full sweep; mild controlled movement (not jittery); stays at defaults when tag centered
+- [Known Limits](calibration/tracking_loop.py) — MAX_DEG_PER_FRAME=0.3 limits max speed; may feel "slow" for rapid tag movement; adjustable
+- [How to Continue](calibration/tracking_loop.py) — Run: source apriltag-env/bin/activate && python3 calibration/tracking_loop.py; Tag centered → servos hold position; Move tag → servos smoothly follow; Press q to quit

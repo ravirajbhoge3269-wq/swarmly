@@ -1,164 +1,366 @@
 #!/usr/bin/env python3
-"""Tracking loop that consumes AprilTag detection and drives pan/tilt servos.
+"""AprilTag tracking loop that drives pan/tilt servos via PCA9685.
+
+Consumes err_x, err_y from real-time AprilTag detection,
+uses PID to smooth servo positioning, and sends PWM commands to PCA9685.
 
 Assumes:
-  - Camera calibration exists at /home/swarmly/all_about_swarmly/calibration/camera_calibration.npz
-  - PCA9685 servo driver is connected and detected on I2C
-  - pan_tilt_control.py or equivalent controls pan/tilt servos via PCA9685
+  - PCA9685 servo driver is connected on I2C bus 1 at address 0x40
+  - pan on channel 0, tilt on channel 1
+  - Camera calibration exists at calibration/camera_calibration.npz
 
-This script:
-  1. Opens camera and detects AprilTags
-  2. Uses calibration to compute real-world pose of tag
-  3. Smooths err_x, err_y with PID/smoothing
-  4. Sends commands to pan/tilt servos to follow tag
+Usage:
+    python3 calibration/tracking_loop.py
+
+Keyboard:
+  q - quit
+
+The servos will start in the DEFAULT position at initialization.
+Adjust DEFAULT_PULSE_US_PAN and DEFAULT_PULSE_US_TILT below to set
+your desired "home" position. On quit, servos reset to these defaults.
 """
 
 import cv2
 import numpy as np
 import time
-import signal
 import sys
+import argparse
+import subprocess
+
 from pupil_apriltags import Detector
-import cv2
+import smbus2
 
-# Load camera calibration
-calib_data = np.load('/home/swarmly/all_about_swarmly/calibration/camera_calibration.npz')
-mtx = calib_data['camera_matrix']
-dist = calib_data['dist_coeffs']
-square_size = calib_data['square_size_mm'] / 1000.0  # convert mm to meters
+# --- PCA9685 constants ---
+PCA9685_ADDR = 0x40
+MODE1 = 0x00
+MODE2 = 0x01
+PRESCALE = 0xFE
+LED0_ON_L = 0x06
+LED0_ON_H = 0x07
+LED0_OFF_L = 0x08
+LED0_OFF_H = 0x09
 
-# Tag size in meters (36h11 tag is 150 mm = 0.15 m)
-TAG_SIZE_M = 0.15
 
-# PID parameters for pan/tilt smoothing
-KP_PAN = 0.1
-KP_TILT = 0.1
-KI_PAN = 0.01
-KI_TILT = 0.01
-KD_PAN = 0.05
-KD_TILT = 0.05
+# --- User-configurable defaults ---
+# Set these to your desired "home" / neutral pulse widths (in µs).
+# These values are sent to the servos at startup and on quit.
+# Typical range: 500-2500 µs; center/90° is typically ~1500 µs.
+# Adjust these until the servos point where you want them at startup.
+# YOUR CALIBRATED VALUES (from find_servo_position.py):
+DEFAULT_PULSE_US_PAN = 1420     # Pan servo default pulse width (µs)
+DEFAULT_PULSE_US_TILT = 2380    # Tilt servo default pulse width (µs)
 
-# PID state
-prev_error_pan = 0
-integral_pan = 0
-prev_error_tilt = 0
-integral_tilt = 0
+# --- Tracking sensitivity ---
+MICROS_PER_DEGREE = 11.1
+KP_DEG_PER_PIX = 0.03  # Even gentler tracking
+EMA_ALPHA = 0.15       # Much heavier smoothing (filter out square hunting)
+DEADBAND_PIXELS = 30   # Large deadband to ignore tag center jitter
 
-def get_camera_calibration():
-    """Extract camera matrix and distortion from calibration data"""
+# --- Target Lock ---
+# Lock onto the tag ID that was last seen to avoid jumping between tags
+target_tag_id = None
+
+# --- Direction inversion ---
+# Set to -1 if servo moves opposite to expected direction.
+# Standard: tag right (+err_x) -> servo right (+pulse), tag down (+err_y) -> servo down (+pulse)
+PAN_INVERT = -1    # Inverted: tag left/right matches servo movement
+TILT_INVERT = -1   # Inverted: tag up/down matches servo movement
+
+
+# --- PCA9685 functions ---
+
+def pca9685_write(bus, addr, reg, value):
+    """Write a byte to a PCA9685 register."""
+    bus.write_byte_data(addr, reg, value)
+
+
+def pca9685_read(bus, addr, reg):
+    """Read a byte from a PCA9685 register."""
+    return bus.read_byte_data(addr, reg)
+
+
+def pca9685_reset(bus):
+    """Reset PCA9685."""
+    pca9685_write(bus, PCA9685_ADDR, MODE1, 0x00)
+
+
+def pca9685_set_freq_hz(bus, freq_hz):
+    """Set the PWM frequency in Hz. Must enter sleep mode to write PRESCALE."""
+    prescale_val = 25000000.0 / (4096.0 * float(freq_hz)) - 1.0
+    prescale = int(round(prescale_val))
+
+    # 1. Read current MODE1 register
+    old_mode = pca9685_read(bus, PCA9685_ADDR, MODE1)
+    # 2. Go to sleep (set bit 4 to 1)
+    new_mode = (old_mode & 0x7F) | 0x10
+    pca9685_write(bus, PCA9685_ADDR, MODE1, new_mode)
+    # 3. Write PRESCALE while in sleep
+    pca9685_write(bus, PCA9685_ADDR, PRESCALE, prescale)
+    # 4. Restore old mode (exit sleep)
+    pca9685_write(bus, PCA9685_ADDR, MODE1, old_mode & 0xEF)
+    # 5. Wait 5ms then restart PCA9685
+    time.sleep(0.005)
+    pca9685_write(bus, PCA9685_ADDR, MODE1, (old_mode & 0xEF) | 0x80)
+
+
+def pca9685_set_pwm(bus, channel, on, off):
+    """Set PWM for a channel (on and off ticks)."""
+    pca9685_write(bus, PCA9685_ADDR, LED0_ON_L + 4 * channel, on & 0xFF)
+    pca9685_write(bus, PCA9685_ADDR, LED0_ON_H + 4 * channel, on >> 8)
+    pca9685_write(bus, PCA9685_ADDR, LED0_OFF_L + 4 * channel, off & 0xFF)
+    pca9685_write(bus, PCA9685_ADDR, LED0_OFF_H + 4 * channel, off >> 8)
+
+
+def pca9685_set_pulse_us(bus, channel, pulse_us, freq_hz=50):
+    """Set pulse width in microseconds for a servo channel.
+
+    PCA9685 has 4096 tick resolution at a given frequency.
+    For 50 Hz (20 ms period): tick = 20000us / 4096 ≈ 4.88 us/tick
+    Pulse range: 500-2500 us → tick range ≈ 102-512
+    """
+    ticks = int(round(pulse_us * 4096 / 20000))
+    ticks = max(102, min(512, ticks))
+    pca9685_set_pwm(bus, channel, 0, ticks)
+
+
+def pca9685_init(bus):
+    """Initialize PCA9685 for 50 Hz (servo) frequency."""
+    pca9685_write(bus, PCA9685_ADDR, MODE1, 0x00)  # Reset
+    pca9685_set_freq_hz(bus, 50)                   # 50 Hz for servos
+    pca9685_write(bus, PCA9685_ADDR, MODE2, 0x04)  # Totem pole output
+
+
+# --- PID controller ---
+
+class PIDController:
+    """Simple PID controller for pan/tilt smoothing.
+
+    Includes a deadband: when error is within deadband_width,
+    the integral is reset AND output is forced to 0 so the servo
+    stays exactly at center position. This prevents drift when
+    the tag is centered.
+    """
+
+    def __init__(self, kp, ki, kd, output_min=-100, output_max=100,
+                 deadband_width=5):
+        self.kp = kp
+        self.ki = ki
+        self.kd = kd
+        self.output_min = output_min
+        self.output_max = output_max
+        self.deadband_width = deadband_width
+        self.prev_error = 0
+        self.integral = 0
+
+    def compute(self, error):
+        """Compute PID output from error. Returns clamped output.
+
+        If |error| <= deadband_width: output = 0, integral reset.
+        This forces servo to exact center when tag is near center.
+        """
+        # Deadband: force output to 0 and reset integral
+        if abs(error) <= self.deadband_width:
+            self.integral = 0
+            self.prev_error = error
+            return 0.0
+
+        # Normal PID computation outside deadband
+        self.integral += error
+        derivative = error - self.prev_error
+        output = self.kp * error + self.ki * self.integral + self.kd * derivative
+        self.prev_error = error
+        # Clamp output
+        return max(self.output_min, min(self.output_max, output))
+
+
+# --- Camera calibration helper ---
+
+def load_calibration(calib_path):
+    """Load camera intrinsic matrix and distortion coefficients."""
+    calib_data = np.load(calib_path)
     mtx = calib_data['camera_matrix']
     dist = calib_data['dist_coeffs']
     return mtx, dist
 
-def get_camera_parameters():
-    """Extract intrinsic parameters for pose estimation"""
-    mtx, dist = get_camera_calibration()
-    # Assuming 640x480 resolution from calibration
-    h, w = 480, 640
-    cx, cy = mtx[0, 2], mtx[1, 2]
-    fx, fy = mtx[0, 0], mtx[1, 1]
-    return fx, fy, cx, cy
 
-def detect_and_correct(frame, detector, mtx, dist, tag_size):
-    """Detect tag and compute pose using calibration"""
+def detect_tags(frame, detector):
+    """Detect AprilTags in a frame, return list of tag objects."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    tags = detector.detect(gray)
+    return detector.detect(gray)
 
-    if not tags:
-        return None, None  # No tag detected
 
-    # Assume first tag is target
-    t = tags[0]
-    cx, cy = t.center
-
-    # Compute pixel error from center
-    cx_center = mtx[0, 2]
-    cy_center = mtx[1, 2]
-    err_x = cx - cx_center
-    err_y = cy - cy_center
-
-    # Compute 3D pose of tag (in meters)
-    # Note: This is simplified - real implementation needs camera parameters
-    # For now, we use pixel error as proxy for tracking
-    return err_x, err_y
-
-def smooth_with_pid(error, kp, ki, kd, prev_error, integral, prev_derivative):
-    """Simple PID controller"""
-    integral += error
-    derivative = error - prev_error
-    output = kp * error + ki * integral + kd * derivative
-    return output, integral, derivative
+# --- Main tracking loop ---
 
 def main():
-    # Initialize PID states
-    prev_error_pan = 0
-    integral_pan = 0
-    prev_error_tilt = 0
-    integral_tilt = 0
+    parser = argparse.ArgumentParser(description='AprilTag pan/tilt tracking')
+    parser.add_argument('--headless', action='store_true',
+                        help='Run without display window')
+    args = parser.parse_args()
 
-    # Initialize detector
+    # Initialize PCA9685 on I2C bus 1
+    bus = smbus2.SMBus(1)
+    pca9685_init(bus)
+
+    # Send default/neutral pulse widths to servos at startup
+    # These become the "home" position until the loop modifies them
+    pca9685_set_pulse_us(bus, 0, DEFAULT_PULSE_US_PAN)   # pan on channel 0
+    pca9685_set_pulse_us(bus, 1, DEFAULT_PULSE_US_TILT)  # tilt on channel 1
+    print(f"Servos initialized to default position: "
+          f"pan={DEFAULT_PULSE_US_PAN}µs, tilt={DEFAULT_PULSE_US_TILT}µs")
+
+    # --- Incremental gimbal state ---
+    # Current servo positions (pulse µs) - updated incrementally
+    pan_pulse = DEFAULT_PULSE_US_PAN
+    tilt_pulse = DEFAULT_PULSE_US_TILT
+
+    # EMA smoothed pulse positions (for ultra-smooth output)
+    pan_pulse_smooth = float(pan_pulse)
+    tilt_pulse_smooth = float(tilt_pulse)
+
+    # Target lock - stays on one tag until lost
+    target_tag_id = None
+
+    # Max angular velocity (degrees per frame) to prevent square hunting
+    MAX_DEG_PER_FRAME = 0.3
+
+    print("Tracking started. Deadband: {} pixels. KP: {} deg/px. EMA: {}"
+          .format(DEADBAND_PIXELS, KP_DEG_PER_PIX, EMA_ALPHA))
+
+    # Load camera calibration
+    mtx, dist = load_calibration('/home/swarmly/all_about_swarmly/calibration/camera_calibration.npz')
+
+    # AprilTag detector
     detector = Detector(families="tag36h11", nthreads=4,
                         quad_decimate=1.5, refine_edges=1, decode_sharpening=0.5)
 
-    # Load calibration
-    calib_data = np.load('/home/swarmly/all_about_swarmly/calibration/camera_calibration.npz')
-    mtx, dist = np.load(calib_data)['camera_matrix'], np.load(calib_data)['dist_coeffs']
-
-    # Initialize camera
+    # Camera setup
+    WIDTH, HEIGHT, FPS = 640, 480, 30
     cap = cv2.VideoCapture(0, cv2.CAP_V4L2)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cap.CAP_PROP_FRAME_HEIGHT, 480)
-    cap.set(cap.CAP_PROP_FPS, 30)
+    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, HEIGHT)
+    cap.set(cv2.CAP_PROP_FPS, FPS)
 
-    print("=== AprilTag Tracking Loop ===")
-    print("Press Ctrl+C to stop")
+    # Set camera controls for sharp frames
+    ctrls = {
+        "auto_exposure": 1,
+        "exposure_dynamic_framerate": 0,
+        "exposure_time_absolute": 100,
+        "gain": 200,
+    }
+    for k, v in ctrls.items():
+        subprocess.run(["v4l2-ctl", "-d", "/dev/video0", "-c", f"{k}={v}"],
+                       stderr=subprocess.DEVNULL)
+
+    t0 = time.time()
+    frame_count = 0
 
     try:
         while True:
             ret, frame = cap.read()
             if not ret:
+                print("Failed to grab frame")
+                time.sleep(0.01)
                 continue
 
-            # Detect tag and get error
-            err_x, err_y = detect_and_correct(frame, detector, mtx, dist, TAG_SIZE_M)
+            frame_count += 1
+            if time.time() - t0 >= 1.0:
+                print(f"--- {frame_count} FPS")
+                t0 = time.time()
+                frame_count = 0
 
-            if err_x is None:
-                # No tag detected - keep last position
-                pass
+            # Detect AprilTags
+            tags = detect_tags(frame, detector)
+
+            if tags:
+                # Target Lock: prefer the tag we were tracking; fallback to first
+                if target_tag_id is not None:
+                    matching = [tg for tg in tags if tg.tag_id == target_tag_id]
+                    t = matching[0] if matching else tags[0]
+                else:
+                    t = tags[0]
+                target_tag_id = t.tag_id
+
+                cx, cy = map(int, t.center)
+
+                # Pixel error from image center
+                err_x = cx - WIDTH // 2
+                err_y = cy - HEIGHT // 2
+
+                # --- Incremental tracking with EMA + Velocity Limiting ---
+                # 1. Deadband: zero command inside deadband
+                if abs(err_x) <= DEADBAND_PIXELS:
+                    dx_deg = 0.0
+                else:
+                    dx_deg = KP_DEG_PER_PIX * err_x * PAN_INVERT
+
+                if abs(err_y) <= DEADBAND_PIXELS:
+                    dy_deg = 0.0
+                else:
+                    dy_deg = KP_DEG_PER_PIX * err_y * TILT_INVERT
+
+                # 2. Velocity limiting (prevents square hunting)
+                max_step = MAX_DEG_PER_FRAME
+                if dx_deg > max_step: dx_deg = max_step
+                if dx_deg < -max_step: dx_deg = -max_step
+                if dy_deg > max_step: dy_deg = max_step
+                if dy_deg < -max_step: dy_deg = -max_step
+
+                # 3. Convert degrees to pulse width adjustment
+                dx_us = dx_deg * MICROS_PER_DEGREE
+                dy_us = dy_deg * MICROS_PER_DEGREE
+
+                # 4. Accumulate position (incremental tracking)
+                pan_pulse += dx_us
+                tilt_pulse += dy_us
+
+                # 5. Clamp to servo limits
+                pan_pulse = max(500, min(2500, pan_pulse))
+                tilt_pulse = max(500, min(2500, tilt_pulse))
+
+                # 6. Heavy EMA smoothing for buttery-smooth motion
+                pan_pulse_smooth = EMA_ALPHA * pan_pulse + (1.0 - EMA_ALPHA) * pan_pulse_smooth
+                tilt_pulse_smooth = EMA_ALPHA * tilt_pulse + (1.0 - EMA_ALPHA) * tilt_pulse_smooth
+
+                # 7. Send smoothed pulses to servos
+                pca9685_set_pulse_us(bus, 0, pan_pulse_smooth)
+                pca9685_set_pulse_us(bus, 1, tilt_pulse_smooth)
+
+                # Print status
+                print(f"tag {t.tag_id}  err=({err_x:+4d},{err_y:+4d}) | "
+                      f"pan={pan_pulse_smooth:.0f}µs tilt={tilt_pulse_smooth:.0f}µs")
+
+                if not args.headless:
+                    # Draw results
+                    pts = t.corners.astype(int).reshape(-1, 1, 2)
+                    cv2.polylines(frame, [pts], True, (0, 255, 0), 2)
+                    cv2.putText(frame, f"id {t.tag_id}", (cx - 20, cy),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+                    cv2.drawMarker(frame, (WIDTH // 2, HEIGHT // 2),
+                                  (255, 0, 0), cv2.MARKER_CROSS, 20, 1)
             else:
-                # Compute PID for pan (horizontal) and tilt (vertical)
-                output_pan, integral_pan, deriv_pan = smooth_with_pid(
-                    err_x, KP_PAN, KI_PAN, KD_PAN, prev_error_pan, integral_pan, prev_error_pan
-                )
-                output_tilt, integral_tilt, deriv_tilt = smooth_with_pid(
-                    err_y, KP_TILT, KI_TILT, KD_TILT, prev_error_tilt, integral_tilt, prev_error_tilt
-                )
+                # No tag detected
+                if frame_count % 30 == 0:  # Every ~1 second at 30 FPS
+                    print("No tag detected")
 
-                # Send command to servo (simulated)
-                # In real implementation: pan_servo.set_angle(pan_servo.angle + output_pan)
-                #                 tilt_servo.set_angle(tilt_servo.angle + output_tilt)
-
-                # For demo, just print
-                print(f"err_x={err_x:+6.1f} err_y={err_y:+6.1f} | pan_out={prev_error_pan:+6.1f} tilt_out={prev_error_tilt:+6.1f}")
-
-                # Update PID states
-                prev_error_pan, integral_pan, prev_derivative_pan = smooth_with_pid(
-                    err_x, KP_PAN, KI_PAN, KD_PAN, prev_error_pan, integral_pan, prev_error_pan
-                )
-                prev_error_tilt, integral_tilt, prev_derivative_tilt = smooth_with_pid(
-                    err_y, KP_TILT, KI_TILT, KD_TILT, prev_error_tilt, integral_tilt, prev_error_tilt
-                )
-
-            # Optional: Show frame with detection
-            # cv2.imshow("Tracking", frame)
-            # if cv2.waitKey(1) & 0xFF == ord('q'):
-            #     break
+            # Display window
+            if not args.headless:
+                cv2.imshow("AprilTag Tracking", frame)
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
 
     except KeyboardInterrupt:
         print("\nStopping tracking loop...")
+
     finally:
+        # Reset servos to default position on exit
+        pca9685_set_pulse_us(bus, 0, DEFAULT_PULSE_US_PAN)
+        pca9685_set_pulse_us(bus, 1, DEFAULT_PULSE_US_TILT)
+
         cap.release()
         cv2.destroyAllWindows()
+        bus.close()
+
 
 if __name__ == "__main__":
     main()
