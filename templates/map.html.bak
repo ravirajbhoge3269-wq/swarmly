@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AprilTag Robot Navigation</title>
+    <style>
+        :root {
+            --primary: #1a1a2e;
+            --secondary: #16213e;
+            --accent: #e74c3c;
+            --light: #f1f2f6;
+            --node-bg: #2c3e50;
+            --node-active: #27ae60;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: var(--primary);
+            color: var(--light);
+            min-height: 100vh;
+            padding-bottom: 2rem;
+        }
+
+        header {
+            background: var(--secondary);
+            padding: 1rem 1.5rem;
+            border-bottom: 3px solid var(--accent);
+            text-align: center;
+        }
+
+        header h1 { font-size: 1.4rem; font-weight: 600; }
+        header p { font-size: 0.85rem; opacity: 0.7; margin-top: 0.2rem; }
+
+        main {
+            max-width: 900px;
+            margin: 1.5rem auto;
+            padding: 0 1rem;
+        }
+
+        .card {
+            background: var(--secondary);
+            border-radius: 10px;
+            padding: 1.2rem;
+            margin-bottom: 1.5rem;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.3);
+        }
+
+        .card h2 {
+            font-size: 1.1rem;
+            color: var(--accent);
+            margin-bottom: 1rem;
+            padding-bottom: 0.4rem;
+            border-bottom: 1.5px solid #2c3e50;
+        }
+
+        #map-container {
+            width: 100%;
+            background: #0f0f1b;
+            border-radius: 8px;
+            padding: 1rem;
+            display: flex;
+            justify-content: center;
+        }
+
+        #map-svg {
+            width: 100%;
+            max-width: 750px;
+            height: auto;
+        }
+
+        /* Interactive Nodes */
+        .node-group {
+            cursor: pointer;
+            transition: transform 0.2s;
+        }
+        .node-group:hover {
+            transform: scale(1.08);
+        }
+        .node-rect {
+            fill: #2c3e50;
+            stroke: #34495e;
+            stroke-width: 2;
+            rx: 6px;
+        }
+        .node-group.active .node-rect {
+            fill: var(--node-active);
+            stroke: #2ecc71;
+            stroke-width: 3;
+        }
+        .node-text {
+            font-family: Arial, sans-serif;
+            font-size: 14px;
+            font-weight: bold;
+            fill: #ffffff;
+            text-anchor: middle;
+            dominant-baseline: central;
+        }
+        .edge-path {
+            stroke: #4a5568;
+            stroke-width: 4;
+            stroke-linecap: round;
+        }
+        .dist-text {
+            font-size: 11px;
+            fill: #e67e22;
+            font-weight: bold;
+            text-anchor: middle;
+        }
+
+        /* Grid Buttons */
+        .grid-buttons {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
+            gap: 0.8rem;
+        }
+
+        .btn-tag {
+            background: #2c3e50;
+            color: white;
+            border: 1px solid #4a5568;
+            padding: 0.8rem;
+            border-radius: 8px;
+            font-size: 0.95rem;
+            font-weight: bold;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        .btn-tag:hover {
+            background: var(--accent);
+            border-color: var(--accent);
+        }
+
+        /* Status Box */
+        .status-box {
+            background: #0f0f1b;
+            padding: 1rem;
+            border-radius: 6px;
+            font-family: monospace;
+            font-size: 0.95rem;
+            color: #2ecc71;
+        }
+        .status-box span { color: #f1c40f; }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>AprilTag Robot Navigation</h1>
+        <p>Pi WiFi Control • Select Destination Tag</p>
+    </header>
+
+    <main>
+        <div class="card">
+            <h2>Interactive Map (Physical Layout)</h2>
+            <div id="map-container">
+                <svg id="map-svg" viewBox="0 0 650 480">
+                    <!-- Dynamic SVG content -->
+                </svg>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Destination Controls</h2>
+            <div class="grid-buttons" id="btn-container"></div>
+        </div>
+
+        <div class="card">
+            <h2>Live Status</h2>
+            <div class="status-box">
+                Target Tag: <span id="target-id">None</span> |
+                Command: <span id="status-cmd">Idle</span> |
+                Pi IP: <span>{{ pi_ip }}</span>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        const nodes = {{ nodes | tojson }};
+        const edges = {{ edges | tojson }};
+        const tagSizeMM = {{ tag_size_mm }};
+        const edgeDistMM = {{ edge_dist_mm }};
+
+        const svg = document.getElementById('map-svg');
+        const btnContainer = document.getElementById('btn-container');
+        const targetIdSpan = document.getElementById('target-id');
+        const statusCmdSpan = document.getElementById('status-cmd');
+
+        // Compute SVG Layout Coordinates matching the demo map image exactly
+        const marginX = 80, marginY = 60;
+        const stepX = 140, stepY = 110;
+        const boxW = 55, boxH = 55;
+
+        const posMap = {};
+        Object.keys(nodes).forEach(id => {
+            const col = nodes[id].col;
+            const row = nodes[id].row;
+            const x = marginX + col * stepX;
+            const y = marginY + row * stepY;
+            posMap[id] = { x, y, cx: x + boxW/2, cy: y + boxH/2 };
+        });
+
+        // Render Edges
+        edges.forEach(([u, v]) => {
+            const p1 = posMap[u];
+            const p2 = posMap[v];
+
+            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+            line.setAttribute('x1', p1.cx);
+            line.setAttribute('y1', p1.cy);
+            line.setAttribute('x2', p2.cx);
+            line.setAttribute('y2', p2.cy);
+            line.setAttribute('class', 'edge-path');
+            svg.appendChild(line);
+
+            // Distance text label
+            const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            const mx = (p1.cx + p2.cx) / 2;
+            const my = (p1.cx === p2.cx) ? (p1.cy + p2.cy) / 2 : (p1.cy + p2.cy) / 2 - 8;
+            const ox = (p1.cy !== p2.cy) ? 18 : 0;
+            text.setAttribute('x', mx + ox);
+            text.setAttribute('y', my);
+            text.setAttribute('class', 'dist-text');
+            text.textContent = `${edgeDistMM}mm`;
+            svg.appendChild(text);
+        });
+
+        // Render Nodes & Buttons
+        Object.keys(nodes).forEach(id => {
+            const p = posMap[id];
+
+            const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            g.setAttribute('class', 'node-group');
+            g.setAttribute('id', `node-${id}`);
+            g.setAttribute('transform', `translate(${p.x}, ${p.y})`);
+            g.onclick = () => navigateTo(id);
+
+            const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+            rect.setAttribute('width', boxW);
+            rect.setAttribute('height', boxH);
+            rect.setAttribute('class', 'node-rect');
+
+            const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+            text.setAttribute('x', boxW / 2);
+            text.setAttribute('y', boxH / 2);
+            text.setAttribute('class', 'node-text');
+            text.textContent = `T${id}`;
+
+            g.appendChild(rect);
+            g.appendChild(text);
+            svg.appendChild(g);
+
+            // Create Control Button
+            const btn = document.createElement('button');
+            btn.className = 'btn-tag';
+            btn.textContent = `Tag ${id}`;
+            btn.onclick = () => navigateTo(id);
+            btnContainer.appendChild(btn);
+        });
+
+        async function navigateTo(tagId) {
+            // Update active node styling
+            document.querySelectorAll('.node-group').forEach(el => el.classList.remove('active'));
+            document.getElementById(`node-${tagId}`).classList.add('active');
+
+            targetIdSpan.textContent = tagId;
+            statusCmdSpan.textContent = `Sending command for Tag ${tagId}...`;
+
+            try {
+                const res = await fetch(`/navigate?tag=${tagId}`);
+                const data = await res.json();
+                statusCmdSpan.textContent = data.message || `Sent: Tag ${tagId}`;
+            } catch (err) {
+                statusCmdSpan.textContent = `Error sending command`;
+            }
+        }
+    </script>
+</body>
+</html>

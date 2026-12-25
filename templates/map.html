@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swarmly Robot</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, sans-serif; background: #14172b; color: #f1f2f6; padding: 12px 12px 110px; max-width: 640px; margin: auto; }
+  h1 { font-size: 1.2rem; margin-bottom: 10px; }
+  .card { background: #1e2440; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  h2 { font-size: .95rem; margin-bottom: 10px; color: #aab2d5; }
+  #message { font-size: 1.05rem; min-height: 1.4em; }
+  #message.error { color: #ff8a7a; }
+  svg { width: 100%; height: auto; display: block; }
+  .edge { stroke: #4a5580; stroke-width: 6; stroke-linecap: round; }
+  .edge.route { stroke: #f5b83d; }
+  .node { cursor: pointer; }
+  .node rect { fill: #33406e; stroke: #6877b0; stroke-width: 2; }
+  .node.goal rect { fill: #b87a0c; stroke: #f5b83d; }
+  .node.here rect { fill: #1f7a4a; stroke: #45d98a; }
+  .node text { fill: #fff; font-size: 20px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+  #bot { fill: #45d98a; stroke: #14172b; stroke-width: 2; pointer-events: none; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+  label { font-size: .85rem; color: #aab2d5; flex: 1 1 90px; }
+  select, input, button { font: inherit; width: 100%; padding: 11px; border-radius: 8px; border: 1px solid #6877b0; background: #14172b; color: #fff; margin-top: 4px; }
+  button { background: #3b57c4; border: 0; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: .45; }
+  #stop { position: fixed; left: 12px; right: 12px; bottom: 12px; width: auto; max-width: 616px; margin: auto; padding: 22px; font-size: 1.5rem; background: #d92d20; }
+</style>
+</head>
+<body>
+<h1>Swarmly Robot</h1>
+
+<div class="card"><div id="message" role="status">Connecting...</div></div>
+
+<div class="card">
+  <h2>Tap a tag to send the bot there</h2>
+  <svg id="map" viewBox="0 0 440 430"></svg>
+</div>
+
+<div class="card">
+  <h2>Where is the bot now?</h2>
+  <div class="row">
+    <label>On tag<select id="tag"></select></label>
+    <label>Facing (on the map)<select id="heading">
+      <option value="0">Up</option><option value="90">Right</option>
+      <option value="180">Down</option><option value="270">Left</option>
+    </select></label>
+    <label><button id="set">Set position</button></label>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Distance between tag centres</h2>
+  <div class="row">
+    <label>Centimetres<input id="cm" type="number" min="10" max="200" step="0.5" inputmode="decimal"></label>
+    <label><button id="save">Save distance</button></label>
+  </div>
+</div>
+
+<button id="stop">STOP</button>
+
+<script>
+const nodes = {{ nodes | tojson }}, edges = {{ edges | tojson }};
+const $ = id => document.getElementById(id);
+const map = $('map');
+const at = id => ({ x: 55 + nodes[id].col * 110, y: 50 + nodes[id].row * 110 });
+let notice = '', noticeUntil = 0, cmLoaded = false;
+
+function make(tag, attrs, parent) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const k in attrs) el.setAttribute(k, attrs[k]);
+  parent.appendChild(el);
+  return el;
+}
+
+edges.forEach(([a, b]) => {
+  const p = at(a), q = at(b);
+  make('line', { x1: p.x, y1: p.y, x2: q.x, y2: q.y, class: 'edge', id: `edge-${a}-${b}` }, map);
+});
+Object.keys(nodes).forEach(id => {
+  const p = at(id);
+  const g = make('g', { class: 'node', id: `node-${id}`, transform: `translate(${p.x} ${p.y})` }, map);
+  make('rect', { x: -32, y: -32, width: 64, height: 64, rx: 10 }, g);
+  make('text', { x: 0, y: 0 }, g).textContent = id;
+  g.onclick = () => post('/navigate', { tag: Number(id) });
+  $('tag').add(new Option('Tag ' + id, id));
+});
+const bot = make('path', { id: 'bot', d: 'M0 -46 L11 -28 L-11 -28 Z', visibility: 'hidden' }, map);
+
+function show(text, error) {
+  $('message').textContent = text;
+  $('message').className = error ? 'error' : '';
+}
+
+async function post(url, body) {
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    const data = await res.json();
+    if (!res.ok) { notice = data.error; noticeUntil = Date.now() + 3500; }
+    else noticeUntil = 0;
+  } catch (e) {
+    notice = url === '/stop' ? 'STOP did not reach the bot! Unplug the motor battery.' : 'Cannot reach the bot.';
+    noticeUntil = Date.now() + 5000;
+  }
+  refresh();
+}
+
+async function refresh() {
+  let s;
+  try {
+    s = await (await fetch('/status', { signal: AbortSignal.timeout(2500) })).json();
+  } catch (e) { show(Date.now() < noticeUntil ? notice : 'No connection to the bot.', true); return; }
+  if (Date.now() < noticeUntil) show(notice, true); else show(s.message, s.error);
+  const goal = s.route[s.route.length - 1];
+  Object.keys(nodes).forEach(id => {
+    $(`node-${id}`).setAttribute('class', 'node' + (Number(id) === s.tag ? ' here' : Number(id) === goal ? ' goal' : ''));
+  });
+  edges.forEach(([a, b]) => {
+    const i = s.route.indexOf(a), j = s.route.indexOf(b);
+    $(`edge-${a}-${b}`).setAttribute('class', i >= 0 && j >= 0 && Math.abs(i - j) === 1 ? 'edge route' : 'edge');
+  });
+  if (s.tag === null) bot.setAttribute('visibility', 'hidden');
+  else {
+    const p = at(s.tag);
+    bot.setAttribute('visibility', 'visible');
+    bot.setAttribute('transform', `translate(${p.x} ${p.y}) rotate(${s.heading})`);
+  }
+  $('set').disabled = $('save').disabled = s.running;
+  if (!cmLoaded) { $('cm').value = s.spacing; cmLoaded = true; }
+}
+
+$('stop').onclick = () => post('/stop');
+$('set').onclick = () => post('/position', { tag: Number($('tag').value), heading: Number($('heading').value) });
+$('save').onclick = () => post('/spacing', { cm: parseFloat($('cm').value) });
+refresh();
+setInterval(refresh, 700);
+</script>
+</body>
+</html>
