@@ -16,6 +16,7 @@ import cv2
 import serial
 from flask import Flask, Response, jsonify, render_template, request
 
+import dance
 import floor_camera
 
 app = Flask(__name__)
@@ -312,6 +313,27 @@ def drive_route(route, heading, spacing, use_camera):
         update(running=False, next=None, route=[])
 
 
+def do_dance(bpm, start, style):
+    """Runs in its own thread."""
+    try:
+        dance.perform(mega, bpm, start, style)
+        update(message='Tack! Thank you for dancing with me!')
+    except Stopped:
+        update(message='Dance stopped.')
+    except Exception as e:
+        try:
+            mega.stop()
+        except Exception:
+            pass
+        if isinstance(e, (serial.SerialException, OSError)):
+            mega.drop()
+            e = 'Lost the connection to the Arduino or servos.'
+        update(error=True, message=f'Dance ended: {e}')
+    finally:
+        eyes.aimed = False                # point the camera at the floor again before driving
+        update(running=False, tag=None)
+
+
 def watchdog():
     """The STOP button only works while the phone is connected, so stop without it."""
     while True:
@@ -415,6 +437,30 @@ def navigate():
         args = (route, state['heading'], state['spacing'], state['camera'])
     threading.Thread(target=drive_route, args=args, daemon=True).start()
     return jsonify(route=route)
+
+
+@app.post('/dance')
+def start_dance():
+    global last_seen
+    bpm, wait = body_number('bpm', float), body_number('start_in', float)
+    if bpm is None or wait is None or not 50 <= bpm <= 220 or not 0 <= wait <= 15:
+        return fail('Tap along with the beat again')
+    style = request.get_json().get('style', 'anime')
+    if not isinstance(style, str) or style not in dance.STYLES:
+        return fail('Unknown dance style')
+    while bpm < 95:                       # tapped at half speed
+        bpm *= 2
+    if bpm > 185:
+        bpm /= 2
+    with state_lock:
+        if state['running']:
+            return fail('The bot is already moving', 409)
+        last_seen = time.monotonic()
+        mega.cancel = False
+        state.update(running=True, error=False, route=[], next=None, log=[], tag=None,
+                     message=f'{style.capitalize()} dance at {bpm:.0f} beats per minute!')
+    threading.Thread(target=do_dance, args=(bpm, time.monotonic() + wait, style), daemon=True).start()
+    return jsonify(ok=True)
 
 
 @app.post('/stop')

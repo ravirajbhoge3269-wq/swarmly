@@ -5,6 +5,9 @@
 //   T <deg>   turn on the spot (+ right, - left)
 //   S         stop now
 //   P         ping
+//   D <deg> <cm/s> <ms>   dance: snap to this heading (counted from the first D) while
+//             driving at this speed. Answers at once; send the next D before <ms> is over.
+//             After a fault D is refused until S.
 //   I         info: heading, encoder counts, front distance
 // M and T answer once, when finished: "OK <actual>" or "ERR <reason> <actual>".
 
@@ -30,6 +33,11 @@ const float TURN_TOLERANCE = 1.0;    // deg
 const float OBSTACLE_CM = 12;
 const int MAX_PWM = 200;
 
+const float DANCE_TURN = 200;        // deg/s
+const float DANCE_WHEEL = 40;        // cm/s, limit per wheel
+const float DANCE_ACCEL = 300;       // cm/s^2, softens the current peaks when reversing
+const int DANCE_PWM = 240;
+
 // Wheel speed control: PWM from counts/s
 const float FF_OFFSET = 35, FF_GAIN = 0.035, KP = 0.03, KI = 0.4;
 
@@ -42,7 +50,7 @@ const int8_t QUAD[16] = {0, -1, 1, 0, 1, 0, 0, -1, -1, 0, 0, 1, 0, 1, -1, 0};
 struct Wheel { long last; float speed, integral; };
 Wheel leftWheel = {0, 0, 0}, rightWheel = {0, 0, 0};
 
-enum { IDLE, MOVING, TURNING, BRAKING };
+enum { IDLE, MOVING, TURNING, BRAKING, DANCING };
 byte mode = IDLE;
 bool lastWasTurn = false;
 const char *failReason = NULL;       // NULL = success
@@ -52,6 +60,10 @@ float yaw = 0, targetYaw = 0;        // degrees, right = positive
 float gyroBias = 0;
 bool gyroReady = false;
 byte gyroErrors = 0;
+
+float danceDeg = 0, danceSpeed = 0, danceLeft = 0, danceRight = 0;
+unsigned long danceUntil = 0;
+const char *danceFault = NULL;
 
 float goalCm = 0, rampSpeed = 0, startYaw = 0;
 long startLeft = 0, startRight = 0;
@@ -142,7 +154,8 @@ float travelledCm() {
 
 void stopWith(const char *reason) {
   motorsBrake();
-  lastWasTurn = (mode == TURNING);
+  lastWasTurn = (mode == TURNING || mode == DANCING);
+  if (mode == DANCING) danceFault = reason;
   failReason = reason;
   replyPending = true;
   brakeMs = millis();
@@ -175,7 +188,8 @@ int wheelPwm(Wheel &w, float target, long count, float dt) {
   w.integral = constrain(w.integral + KI * err * dt, -120.0, 120.0);
   float pwm = (target > 0 ? FF_OFFSET : -FF_OFFSET) + FF_GAIN * target + KP * err + w.integral;
   if ((pwm > 0) != (target > 0)) return 0;
-  return constrain((int)pwm, -MAX_PWM, MAX_PWM);
+  int limit = mode == DANCING ? DANCE_PWM : MAX_PWM;
+  return constrain((int)pwm, -limit, limit);
 }
 
 // Wheel speeds in cm/s. Returns false if a wheel is commanded but not turning.
@@ -228,13 +242,54 @@ void updateTurn(float dt) {
   if (!setWheels(v, -v, dt)) stopWith("stall");
 }
 
+float approach(float now, float goal, float step) {
+  return now + constrain(goal - now, -step, step);
+}
+
+void updateDance(float dt) {
+  if ((long)(millis() - danceUntil) > 0) { stopWith(NULL); return; }     // the Pi went quiet
+  if (danceSpeed > 0 && closeReads >= 2) { stopWith("obstacle"); return; }
+  float remaining = startYaw + danceDeg - yaw;
+  float rate = fabs(remaining) < 3 ? 0 : constrain(9 * remaining, -DANCE_TURN, DANCE_TURN);
+  float turn = rate / 57.2958 * TRACK_CM / 2;
+  float left = approach(danceLeft, constrain(danceSpeed + turn, -DANCE_WHEEL, DANCE_WHEEL), DANCE_ACCEL * dt);
+  float right = approach(danceRight, constrain(danceSpeed - turn, -DANCE_WHEEL, DANCE_WHEEL), DANCE_ACCEL * dt);
+  if (left * danceLeft <= 0) leftWheel.integral = 0;                     // changing direction
+  if (right * danceRight <= 0) rightWheel.integral = 0;
+  danceLeft = left;
+  danceRight = right;
+  if (!setWheels(left, right, dt)) stopWith("stall");
+}
+
+void handleDance() {
+  char *p = line + 1, *end;
+  float v[3];
+  for (byte i = 0; i < 3; i++) {
+    v[i] = strtod(p, &end);
+    if (end == p) { Serial.println(F("ERR value")); return; }
+    p = end;
+  }
+  if (*p || !(fabs(v[0]) <= 3600) || !(fabs(v[1]) <= 30) || !(v[2] >= 50 && v[2] <= 1000)) {
+    Serial.println(F("ERR value"));
+    return;
+  }
+  if (danceFault) { Serial.print(F("ERR ")); Serial.println(danceFault); return; }
+  if (mode != IDLE && mode != DANCING) { Serial.println(F("ERR busy")); return; }
+  if (!gyroReady) { Serial.println(F("ERR gyro")); return; }
+  if (mode == IDLE) { begin(DANCING); danceLeft = danceRight = 0; }
+  danceDeg = v[0];
+  danceSpeed = v[1];
+  danceUntil = millis() + (unsigned long)v[2];
+  Serial.println(F("OK"));
+}
+
 void updateGyro(float dt) {
   float rate;
   if (!gyroRate(rate)) {
     if (gyroErrors < 255) gyroErrors++;
     if (gyroErrors >= 5) {
       gyroReady = false;
-      if (mode == MOVING || mode == TURNING) stopWith("gyro");
+      if (mode == MOVING || mode == TURNING || mode == DANCING) stopWith("gyro");
     }
     return;
   }
@@ -263,6 +318,7 @@ void handleLine() {
   if (cmd == 'S' && !line[1]) {
     motorsBrake();
     replyPending = false;
+    danceFault = NULL;
     brakeMs = millis();
     mode = BRAKING;
     targetYaw = yaw;
@@ -281,6 +337,7 @@ void handleLine() {
     Serial.print(F(" mode=")); Serial.println(mode);
     return;
   }
+  if (cmd == 'D' && line[1] == ' ') { handleDance(); return; }
   if ((cmd != 'M' && cmd != 'T') || line[1] != ' ') { Serial.println(F("ERR command")); return; }
   char *end;
   float value = strtod(line + 2, &end);
@@ -352,6 +409,7 @@ void loop() {
   if ((mode == MOVING || mode == TURNING) && millis() - startMs > limitMs) stopWith("timeout");
   if (mode == MOVING) updateMove(dt);
   else if (mode == TURNING) updateTurn(dt);
+  else if (mode == DANCING) updateDance(dt);
   else if (mode == BRAKING && millis() - brakeMs > 250) {
     motorsOff();
     mode = IDLE;
