@@ -12,19 +12,17 @@ import cv2
 
 # 8 Nodes matching demo map layout (col, row)
 MAP_NODES = {
-    0: {'col': 0, 'row': 1, 'name': 'Top Left'},
-    1: {'col': 0, 'row': 2, 'name': 'Mid Left (Junction)'},
-    2: {'col': 0, 'row': 3, 'name': 'Bottom Left'},
-    3: {'col': 1, 'row': 2, 'name': 'Center'},
-    4: {'col': 2, 'row': 2, 'name': 'Mid Right (Junction)'},
-    5: {'col': 2, 'row': 1, 'name': 'Upper Right'},
-    6: {'col': 2, 'row': 0, 'name': 'Top Right (Junction)'},
-    7: {'col': 3, 'row': 0, 'name': 'Far Top Right'},
+    0: {'col': 1, 'row': 4},
+    1: {'col': 1, 'row': 3},
+    2: {'col': 2, 'row': 3},
+    3: {'col': 2, 'row': 2},
+    4: {'col': 2, 'row': 1},
+    5: {'col': 1, 'row': 1},
+    6: {'col': 1, 'row': 0},
+    7: {'col': 0, 'row': 0},
 }
 
-MAP_EDGES = [
-    (0, 1), (1, 2), (1, 3), (3, 4), (4, 5), (5, 6), (6, 7)
-]
+MAP_EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)]
 
 # Real tag36h11 patterns from OpenCV: 8x8 modules, 1 = black
 _TAG_DICT = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
@@ -130,8 +128,8 @@ def create_demo_map_svg(tag_size_mm=60, edge_dist_mm=150, output_path="apriltags
     grid_dy = tag_size_mm + edge_dist_mm
 
     margin = 50
-    width = margin * 2 + 3 * grid_dx + tag_size_mm
-    height = margin * 2 + 3 * grid_dy + tag_size_mm + 40
+    width = margin * 2 + max(n['col'] for n in MAP_NODES.values()) * grid_dx + tag_size_mm
+    height = margin * 2 + max(n['row'] for n in MAP_NODES.values()) * grid_dy + tag_size_mm + 40
 
     svg = []
     svg.append('<?xml version="1.0" encoding="UTF-8"?>')
@@ -181,7 +179,7 @@ def create_demo_map_svg(tag_size_mm=60, edge_dist_mm=150, output_path="apriltags
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--size', type=int, default=60, help='Tag size in mm')
-    parser.add_argument('--dist', type=int, default=150, help='Edge distance in mm')
+    parser.add_argument('--dist', type=int, default=540, help='Gap between tags in mm (540 + 60 mm tag = 600 mm centre to centre)')
     args = parser.parse_args()
 
     create_individual_tags(args.size)

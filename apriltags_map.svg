@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="790" height="830" viewBox="0 0 790 830">
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="2600" viewBox="0 0 1360 2600">
   <style>
     .title { font-family: Arial; font-size: 18px; font-weight: bold; fill: #2c3e50; }
     .subtitle { font-family: Arial; font-size: 12px; fill: #7f8c8d; }
@@ -7,23 +7,23 @@
     .dist-label { font-family: Arial; font-size: 11px; fill: #e67e22; font-weight: bold; }
     .tag-label { font-family: Arial; font-size: 12px; font-weight: bold; fill: #2c3e50; }
   </style>
-  <text x="395.0" y="25" text-anchor="middle" class="title">AprilTag Navigation Map</text>
-  <text x="395.0" y="42" text-anchor="middle" class="subtitle">Tags: 60mm | Spacing: 210mm</text>
-  <line x1="80.0" y1="330.0" x2="80.0" y2="540.0" class="edge-line" />
-  <text x="92.0" y="435.0" text-anchor="middle" class="dist-label">150mm</text>
-  <line x1="80.0" y1="540.0" x2="80.0" y2="750.0" class="edge-line" />
-  <text x="92.0" y="645.0" text-anchor="middle" class="dist-label">150mm</text>
-  <line x1="80.0" y1="540.0" x2="290.0" y2="540.0" class="edge-line" />
-  <text x="185.0" y="532.0" text-anchor="middle" class="dist-label">150mm</text>
-  <line x1="290.0" y1="540.0" x2="500.0" y2="540.0" class="edge-line" />
-  <text x="395.0" y="532.0" text-anchor="middle" class="dist-label">150mm</text>
-  <line x1="500.0" y1="540.0" x2="500.0" y2="330.0" class="edge-line" />
-  <text x="512.0" y="435.0" text-anchor="middle" class="dist-label">150mm</text>
-  <line x1="500.0" y1="330.0" x2="500.0" y2="120.0" class="edge-line" />
-  <text x="512.0" y="225.0" text-anchor="middle" class="dist-label">150mm</text>
-  <line x1="500.0" y1="120.0" x2="710.0" y2="120.0" class="edge-line" />
-  <text x="605.0" y="112.0" text-anchor="middle" class="dist-label">150mm</text>
-  <g transform="translate(42.5, 292.5)">
+  <text x="680.0" y="25" text-anchor="middle" class="title">AprilTag Navigation Map</text>
+  <text x="680.0" y="42" text-anchor="middle" class="subtitle">Tags: 60mm | Spacing: 600mm</text>
+  <line x1="680.0" y1="2520.0" x2="680.0" y2="1920.0" class="edge-line" />
+  <text x="692.0" y="2220.0" text-anchor="middle" class="dist-label">540mm</text>
+  <line x1="680.0" y1="1920.0" x2="1280.0" y2="1920.0" class="edge-line" />
+  <text x="980.0" y="1912.0" text-anchor="middle" class="dist-label">540mm</text>
+  <line x1="1280.0" y1="1920.0" x2="1280.0" y2="1320.0" class="edge-line" />
+  <text x="1292.0" y="1620.0" text-anchor="middle" class="dist-label">540mm</text>
+  <line x1="1280.0" y1="1320.0" x2="1280.0" y2="720.0" class="edge-line" />
+  <text x="1292.0" y="1020.0" text-anchor="middle" class="dist-label">540mm</text>
+  <line x1="1280.0" y1="720.0" x2="680.0" y2="720.0" class="edge-line" />
+  <text x="980.0" y="712.0" text-anchor="middle" class="dist-label">540mm</text>
+  <line x1="680.0" y1="720.0" x2="680.0" y2="120.0" class="edge-line" />
+  <text x="692.0" y="420.0" text-anchor="middle" class="dist-label">540mm</text>
+  <line x1="680.0" y1="120.0" x2="80.0" y2="120.0" class="edge-line" />
+  <text x="380.0" y="112.0" text-anchor="middle" class="dist-label">540mm</text>
+  <g transform="translate(642.5, 2482.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -76,8 +76,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="80.0" y="376" text-anchor="middle" class="tag-label">ID 0</text>
-  <g transform="translate(42.5, 502.5)">
+  <text x="680.0" y="2566" text-anchor="middle" class="tag-label">ID 0</text>
+  <g transform="translate(642.5, 1882.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -126,8 +126,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="80.0" y="586" text-anchor="middle" class="tag-label">ID 1</text>
-  <g transform="translate(42.5, 712.5)">
+  <text x="680.0" y="1966" text-anchor="middle" class="tag-label">ID 1</text>
+  <g transform="translate(1242.5, 1882.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -182,8 +182,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="80.0" y="796" text-anchor="middle" class="tag-label">ID 2</text>
-  <g transform="translate(252.5, 502.5)">
+  <text x="1280.0" y="1966" text-anchor="middle" class="tag-label">ID 2</text>
+  <g transform="translate(1242.5, 1282.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -233,8 +233,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="290.0" y="586" text-anchor="middle" class="tag-label">ID 3</text>
-  <g transform="translate(462.5, 502.5)">
+  <text x="1280.0" y="1366" text-anchor="middle" class="tag-label">ID 3</text>
+  <g transform="translate(1242.5, 682.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -285,8 +285,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="500.0" y="586" text-anchor="middle" class="tag-label">ID 4</text>
-  <g transform="translate(462.5, 292.5)">
+  <text x="1280.0" y="766" text-anchor="middle" class="tag-label">ID 4</text>
+  <g transform="translate(642.5, 682.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -334,8 +334,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="500.0" y="376" text-anchor="middle" class="tag-label">ID 5</text>
-  <g transform="translate(462.5, 82.5)">
+  <text x="680.0" y="766" text-anchor="middle" class="tag-label">ID 5</text>
+  <g transform="translate(642.5, 82.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -390,8 +390,8 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="500.0" y="166" text-anchor="middle" class="tag-label">ID 6</text>
-  <g transform="translate(672.5, 82.5)">
+  <text x="680.0" y="166" text-anchor="middle" class="tag-label">ID 6</text>
+  <g transform="translate(42.5, 82.5)">
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 75.0 75.0" width="75.0" height="75.0">
 <rect x="0" y="0" width="75.0" height="75.0" fill="#FFFFFF" />
 <rect x="7.5" y="7.5" width="7.5" height="7.5" fill="#000000" />
@@ -446,5 +446,5 @@
 <rect x="60.0" y="60.0" width="7.5" height="7.5" fill="#000000" />
 </svg>
 </g>
-  <text x="710.0" y="166" text-anchor="middle" class="tag-label">ID 7</text>
+  <text x="80.0" y="166" text-anchor="middle" class="tag-label">ID 7</text>
 </svg>

@@ -12,25 +12,35 @@ import threading
 import time
 from collections import deque
 
+import cv2
 import serial
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request
+
+import floor_camera
 
 app = Flask(__name__)
 
 # Same map as generate_apriltags.py. Row 0 is the top of the map.
 NODES = {
-    0: {'col': 0, 'row': 1}, 1: {'col': 0, 'row': 2},
-    2: {'col': 0, 'row': 3}, 3: {'col': 1, 'row': 2},
-    4: {'col': 2, 'row': 2}, 5: {'col': 2, 'row': 1},
-    6: {'col': 2, 'row': 0}, 7: {'col': 3, 'row': 0},
+    0: {'col': 1, 'row': 4},
+    1: {'col': 1, 'row': 3},
+    2: {'col': 2, 'row': 3},
+    3: {'col': 2, 'row': 2},
+    4: {'col': 2, 'row': 1},
+    5: {'col': 1, 'row': 1},
+    6: {'col': 1, 'row': 0},
+    7: {'col': 0, 'row': 0},
 }
-EDGES = [(0, 1), (1, 2), (1, 3), (3, 4), (4, 5), (5, 6), (6, 7)]
+EDGES = [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (6, 7)]
 
 # Direction on the map in degrees, clockwise, 0 = up
 HEADINGS = {(0, -1): 0, (1, 0): 90, (0, 1): 180, (-1, 0): 270}
 
-DEFAULT_SPACING_CM = 21     # tag centre to tag centre
+DEFAULT_SPACING_CM = 60     # tag centre to tag centre
 BAUD = 115200
+MAX_BEARING = 20            # ignore camera results further off than this (degrees)
+MAX_DISTANCE_ERROR = 0.35   # ... or this far from the expected spacing (fraction)
+MAX_MISSES = 2              # stop after this many tags in a row are not seen
 PAGE_TIMEOUT = 5            # stop if no phone has talked to us for this long
 
 
@@ -147,6 +157,84 @@ def explain(reply):
     }.get(reason, f'Arduino said: {reply}')
 
 
+class Eyes:
+    """Looks for the next tag, and makes the live picture. Opens the camera on first use."""
+
+    def __init__(self):
+        self.camera = None
+        self.mount = floor_camera.load_mount()
+        self.aimed = False
+        self.lock = threading.Lock()         # opening and closing the camera
+        self.live_lock = threading.Lock()    # one live picture at a time
+        self.live_detector = None            # the main detector must not be shared between threads
+        self.jpeg, self.jpeg_time = None, 0
+
+    def open(self):
+        with self.lock:
+            if not self.camera:
+                self.camera = floor_camera.FloorCamera()
+            return self.camera
+
+    def drop(self, camera):
+        with self.lock:
+            if self.camera is camera:
+                self.camera = None
+                camera.close()
+
+    def live(self):
+        """Newest picture as JPEG, with the tags marked. Viewers share the same picture."""
+        with self.live_lock:
+            if time.monotonic() - self.jpeg_time < 0.08:
+                return self.jpeg
+            camera = self.open()
+            try:
+                frame, _ = camera.next_frame(self.jpeg_time)
+            except RuntimeError:
+                self.drop(camera)
+                raise
+            if not self.live_detector:
+                self.live_detector = floor_camera.Detector(families='tag36h11', nthreads=2, quad_decimate=2.0)
+            frame = frame.copy()
+            for t in self.live_detector.detect(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)):
+                if t.tag_id not in NODES or t.hamming > 1 or t.decision_margin < 20:
+                    continue
+                label = f'TAG {t.tag_id}'
+                if self.mount and self.aimed:
+                    try:
+                        label += f'  {floor_camera.locate(t.corners, self.mount)[0]:.0f} cm'
+                    except ValueError:
+                        pass
+                cv2.polylines(frame, [t.corners.astype(int).reshape(-1, 1, 2)], True, (0, 255, 0), 3)
+                x = max(5, min(430, int(t.corners[:, 0].min())))
+                y = max(28, int(t.corners[:, 1].min()) - 12)
+                for colour, width in ((0, 0, 0), 6), ((0, 255, 0), 2):
+                    cv2.putText(frame, label, (x, y), cv2.FONT_HERSHEY_SIMPLEX, 0.9, colour, width)
+            self.jpeg = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])[1].tobytes()
+            self.jpeg_time = time.monotonic()
+            return self.jpeg
+
+    def find(self, tag, spacing):
+        """(distance cm, bearing deg) to the tag, or None if there is no usable view."""
+        if not self.aimed:
+            self.mount = floor_camera.load_mount()
+            floor_camera.Servos().look(self.mount['pan_us'], self.mount['tilt_us'])
+            self.aimed = True
+        camera = self.open()
+        try:
+            corners = camera.corners(tag)
+        except RuntimeError:
+            self.drop(camera)
+            raise
+        if corners is None:
+            return None
+        distance, bearing = floor_camera.locate(corners, self.mount)
+        print(f'camera: tag {tag} at {distance:.1f} cm, {bearing:+.1f} deg', flush=True)
+        if abs(bearing) > MAX_BEARING or abs(distance - spacing) > MAX_DISTANCE_ERROR * spacing:
+            return None
+        return distance, bearing
+
+
+eyes = Eyes()
 mega = Mega()
 state_lock = threading.Lock()
 last_seen = time.monotonic()
@@ -158,7 +246,9 @@ state = {
     'heading': 0,
     'route': [],
     'next': None,
+    'log': [],              # what the camera saw on this trip
     'spacing': DEFAULT_SPACING_CM,
+    'camera': floor_camera.load_mount() is not None,     # correct the path using the tags
 }
 
 
@@ -167,10 +257,17 @@ def update(**changes):
         state.update(changes)
 
 
-def drive_route(route, heading, spacing):
+def note(text):
+    print(time.strftime('%H:%M:%S'), text, flush=True)
+    with state_lock:
+        state['log'] = state['log'] + [text]
+
+
+def drive_route(route, heading, spacing, use_camera):
     """Runs in its own thread."""
     try:
         mega.connect()
+        misses = 0
         for here, there in zip(route, route[1:]):
             wanted = edge_heading(here, there)
             update(next=there, message=f'Driving to tag {there}...')
@@ -179,7 +276,25 @@ def drive_route(route, heading, spacing):
                 mega.command(f'T {turn}', 15)
                 heading = wanted
                 update(heading=heading)
-            mega.command(f'M {spacing:g}', 5 + spacing * 0.25)
+            distance = spacing
+            if use_camera:
+                view = eyes.find(there, spacing)
+                if view:
+                    misses = 0
+                    distance, bearing = view
+                    update(message=f'Driving to tag {there} (seen, {distance:.0f} cm away)...')
+                    side = 'right' if bearing > 0 else 'left'
+                    note(f'Tag {there} SEEN: {distance:.1f} cm away, {abs(bearing):.1f} deg to the {side}'
+                         + (', correcting' if abs(bearing) >= 1 else ', already lined up'))
+                    if abs(bearing) >= 1:
+                        mega.command(f'T {bearing:.1f}', 15)
+                else:
+                    misses += 1
+                    note(f'Tag {there} NOT seen')
+                    if misses >= MAX_MISSES:
+                        raise RuntimeError(f'I cannot see tag {there}.')
+                    update(message=f'Tag {there} not seen, driving by wheels only...')
+            mega.command(f'M {round(distance, 1):g}', 5 + distance * 0.25)
             update(tag=there)
         update(message=f'Arrived at tag {route[-1]}!', error=False)
     except Stopped:
@@ -223,6 +338,15 @@ def index():
     return render_template('map.html', nodes=NODES, edges=EDGES)
 
 
+@app.route('/live.jpg')
+def live():
+    try:
+        return Response(eyes.live(), mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
+    except Exception as e:
+        print('live picture:', e, flush=True)
+        return fail('No picture from the camera', 503)
+
+
 @app.route('/status')
 def status():
     global last_seen
@@ -256,6 +380,21 @@ def spacing():
     return jsonify(ok=True)
 
 
+@app.post('/camera')
+def camera():
+    data = request.get_json(silent=True)
+    on = data.get('on') if isinstance(data, dict) else None
+    if not isinstance(on, bool):
+        return fail('Invalid setting')
+    if on and floor_camera.load_mount() is None:
+        return fail('Calibrate the camera first')
+    with state_lock:
+        if state['running']:
+            return fail('The bot is driving', 409)
+        state['camera'] = on
+    return jsonify(ok=True)
+
+
 @app.post('/navigate')
 def navigate():
     global last_seen
@@ -272,8 +411,8 @@ def navigate():
         route = plan_route(state['tag'], goal)
         last_seen = time.monotonic()
         mega.cancel = False
-        state.update(running=True, route=route, error=False, message='Starting...')
-        args = (route, state['heading'], state['spacing'])
+        state.update(running=True, route=route, error=False, log=[], message='Starting...')
+        args = (route, state['heading'], state['spacing'], state['camera'])
     threading.Thread(target=drive_route, args=args, daemon=True).start()
     return jsonify(route=route)
 

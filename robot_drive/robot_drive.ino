@@ -251,7 +251,8 @@ void updateSonar() {
   digitalWrite(TRIG, HIGH);
   delayMicroseconds(10);
   digitalWrite(TRIG, LOW);
-  unsigned long us = pulseIn(ECHO, HIGH, 3000);   // short timeout: only near things matter
+  // This sensor needs 2.2 ms before its echo starts; 6 ms in total sees up to about 60 cm
+  unsigned long us = pulseIn(ECHO, HIGH, 6000);
   frontCm = us ? us / 58.0 : 999;
   if (frontCm < OBSTACLE_CM) { if (closeReads < 255) closeReads++; }
   else closeReads = 0;
